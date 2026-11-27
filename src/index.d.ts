@@ -123,6 +123,8 @@ export declare function requestExternal(
     headers?: Record<string, string>;
     body?: string | URLSearchParams | Buffer;
     signal?: AbortSignal;
+    /** Maximum time to wait for DNS resolution and the response body (default 30000). An OS DNS lookup may finish in the background after timeout. */
+    timeoutMs?: number;
   }
 ): Promise<{
   status: number;

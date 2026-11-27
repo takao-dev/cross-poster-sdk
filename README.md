@@ -19,6 +19,7 @@ Federated networks accept custom instance domains, which creates SSRF and creden
   Post and delete across **X (v2 API)**, **Mastodon (v1 API)**, **Bluesky (AT Protocol / XRPC)**, **Misskey (Notes API)**, and **Threads (2-step container API)** through a single clean interface.
 - **SSRF safeguards**:
   Validates resolved IPv4 and IPv6 addresses against private and reserved ranges, then pins the validated address into the Node.js TLS socket lookup for the request. This reduces DNS-rebinding risk for the checked request; it does not restrict destinations to a provider allowlist or protect credentials sent to an untrusted public host.
+- **Bounded outbound requests**: `requestExternal` stops waiting after 30 seconds by default (maximum 120 seconds), including DNS resolution and the HTTP response, and rejects bodies over 2 MiB. The operating system may finish a DNS lookup in the background after the caller times out.
 - **AES-256-GCM Credential Envelopes**:
   Built-in `v1.<iv>.<tag>.<ciphertext>` authenticated encryption helpers for securely storing OAuth tokens and app passwords at rest in your database.
 - **Dry-Run Simulation Mode**:

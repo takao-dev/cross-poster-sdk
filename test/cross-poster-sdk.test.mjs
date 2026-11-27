@@ -370,6 +370,18 @@ test('requestExternal performs safe HTTPS requests with size limit guard', async
       () => requestExternal('https://8.8.8.8/oversized'),
       /外部APIレスポンスが大きすぎます/
     );
+
+    https.request = (options, cb) => {
+      const req = new EventEmitter();
+      req.destroy = (err) => req.emit('error', err);
+      req.write = () => {};
+      req.end = () => {};
+      return req;
+    };
+    await assert.rejects(
+      () => requestExternal('https://8.8.8.8/slow', { timeoutMs: 5 }),
+      /リクエストがタイムアウトしました/
+    );
   } finally {
     https.request = originalRequest;
   }

@@ -273,45 +273,81 @@ export function decryptCredentials(value, key) {
   return JSON.parse(payload.toString('utf8'));
 }
 
-export function requestExternal(rawUrl, options = {}) {
-  return resolveSafeExternalUrl(rawUrl).then(({ parsed, address }) => new Promise((resolve, reject) => {
-    const transport = parsed.protocol === 'https:' ? https : http;
-    const headers = { ...(options.headers || {}) };
-    const body = options.body instanceof URLSearchParams ? options.body.toString() : options.body;
-    if (body && !Object.keys(headers).some((key) => key.toLowerCase() === 'content-length')) {
-      headers['Content-Length'] = Buffer.byteLength(body);
-    }
-    const request = transport.request({
-      protocol: parsed.protocol,
-      hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
-      port: parsed.port || undefined,
-      path: `${parsed.pathname}${parsed.search}`,
-      method: options.method || 'GET',
-      headers,
-      lookup: createPinnedAddressLookup(address),
-      servername: net.isIP(parsed.hostname.replace(/^\[|\]$/g, '')) ? undefined : parsed.hostname,
-      signal: options.signal,
-    }, (response) => {
-      const chunks = [];
-      let total = 0;
-      response.on('data', (chunk) => {
-        total += chunk.length;
-        if (total > 2 * 1024 * 1024) {
-          request.destroy(new Error('外部APIレスポンスが大きすぎます。'));
-          return;
-        }
-        chunks.push(chunk);
+export async function requestExternal(rawUrl, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    throw new RangeError('timeoutMs must be an integer from 1 to 120000');
+  }
+  const controller = new AbortController();
+  let request;
+  let rejectRequest;
+  const abortWithCallerSignal = () => {
+    const error = options.signal?.reason instanceof Error ? options.signal.reason : new Error('外部APIリクエストがキャンセルされました。');
+    controller.abort(error);
+    if (typeof request?.destroy === 'function') request.destroy(error);
+    else rejectRequest?.(error);
+  };
+  if (options.signal?.aborted) abortWithCallerSignal();
+  else options.signal?.addEventListener('abort', abortWithCallerSignal, { once: true });
+  const timeout = setTimeout(() => {
+    const error = new Error('外部APIリクエストがタイムアウトしました。');
+    controller.abort(error);
+    if (typeof request?.destroy === 'function') request.destroy(error);
+    else rejectRequest?.(error);
+  }, timeoutMs);
+  const abortPromise = new Promise((_, reject) => {
+    if (controller.signal.aborted) reject(controller.signal.reason);
+    else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+
+  try {
+    const resolution = await Promise.race([resolveSafeExternalUrl(rawUrl), abortPromise]);
+    const { parsed, address } = resolution;
+    return await new Promise((resolve, reject) => {
+      rejectRequest = reject;
+      const transport = parsed.protocol === 'https:' ? https : http;
+      const headers = { ...(options.headers || {}) };
+      const body = options.body instanceof URLSearchParams ? options.body.toString() : options.body;
+      if (body && !Object.keys(headers).some((key) => key.toLowerCase() === 'content-length')) {
+        headers['Content-Length'] = Buffer.byteLength(body);
+      }
+      request = transport.request({
+        protocol: parsed.protocol,
+        hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+        port: parsed.port || undefined,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: options.method || 'GET',
+        headers,
+        lookup: createPinnedAddressLookup(address),
+        servername: net.isIP(parsed.hostname.replace(/^\[|\]$/g, '')) ? undefined : parsed.hostname,
+        signal: controller.signal,
+      }, (response) => {
+        const chunks = [];
+        let total = 0;
+        response.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > 2 * 1024 * 1024) {
+            request.destroy(new Error('外部APIレスポンスが大きすぎます。'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          resolve({ status: response.statusCode || 0, ok: (response.statusCode || 0) >= 200 && (response.statusCode || 0) < 300, text: async () => raw });
+        });
+        response.on('error', reject);
+        response.on('aborted', () => reject(new Error('外部APIレスポンスが中断されました。')));
       });
-      response.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        resolve({ status: response.statusCode || 0, ok: (response.statusCode || 0) >= 200 && (response.statusCode || 0) < 300, text: async () => raw });
-      });
-      response.on('error', reject);
+      request.on('error', reject);
+      if (controller.signal.aborted) abortWithCallerSignal();
+      if (body) request.write(body);
+      request.end();
     });
-    request.on('error', reject);
-    if (body) request.write(body);
-    request.end();
-  }));
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', abortWithCallerSignal);
+  }
 }
 
 async function fetchJson(url, options = {}) {
